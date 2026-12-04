@@ -20,6 +20,8 @@ lipo -create -output "$APP/Contents/MacOS/NapkinUML" \
   target/x86_64-apple-darwin/release/NapkinUML
 cp icons/napkin-uml.icns "$APP/Contents/Resources/napkin-uml.icns"
 cp LICENSE-MIT LICENSE-APACHE "$APP/Contents/Resources/"
+# terminal launcher, like `code .` (see scripts/napkinuml)
+cp scripts/napkinuml "$APP/Contents/Resources/napkinuml"
 # Open source notices (needs cargo-about: cargo install --locked cargo-about)
 if cargo about --version >/dev/null 2>&1; then
   cargo about generate --fail about.hbs -o dist/THIRD-PARTY-LICENSES.html

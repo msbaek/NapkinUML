@@ -57,6 +57,23 @@ UML 9종:
 
 AI 에이전트(Claude Code, Codex CLI, Gemini CLI, Ollama 등)는 NapkinUML에 포함되어 있지 않습니다. 사용자가 직접 설치한 프로그램을 실행하며, 각 프로그램의 라이선스와 이용 약관을 따릅니다.
 
+### 소스 폴더 읽기 (Claude Code)
+
+VS Code의 `code .`처럼 폴더를 지정해 실행하면, AI 어시스턴트(Claude Code)가 그 폴더의 파일을 읽고 다이어그램을 그릴 수 있습니다. Claude Code는 `Read`, `Glob`, `Grep` 도구만 사용할 수 있으며, 파일 수정과 명령 실행은 할 수 없습니다. 다른 에이전트는 지금과 같이 열린 다이어그램만 봅니다.
+
+```sh
+# macOS: 한 번만 설치
+ln -s /Applications/NapkinUML.app/Contents/Resources/napkinuml ~/.local/bin/napkinuml
+
+cd ~/git/my-service
+napkinuml .          # 현재 폴더를 소스 폴더로 지정해 새 창을 엽니다
+```
+
+Windows에서는 `NapkinUML-x64.exe <폴더>`처럼 실행 파일에 폴더 경로를 넘깁니다.
+
+* Claude Code가 읽은 파일 내용은 AI 제공자(Anthropic)에게 전송됩니다. 비밀 정보(`.env`, 키 파일 등)가 있는 폴더는 지정하지 마세요.
+* Claude Code 2.1.336에서 확인했습니다. `--tools`, `--add-dir` 옵션이 없는 이전 버전에서는 폴더를 지정하면 오류가 납니다.
+
 ## 설치
 
 [GitHub Releases](https://github.com/madvirus/NapkinUML/releases)에서 운영체제에 맞는 파일을 내려받습니다. 별도 설치 과정 없이 바로 실행할 수 있습니다.

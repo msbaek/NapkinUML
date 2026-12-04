@@ -1,0 +1,22 @@
+#!/bin/sh
+# Start NapkinUML from a terminal, like `code .` (macOS):
+#   napkinuml            the current folder is the AI Assistant's source folder
+#   napkinuml <folder>   that folder is the source folder (Claude Code may read it)
+#   napkinuml <file.umlp> [<folder>]
+# Each call opens a new window. The app does not start in this folder, so relative
+# paths are made absolute here first.
+# Install: ln -s /Applications/NapkinUML.app/Contents/Resources/napkinuml ~/.local/bin/napkinuml
+APP="${NAPKINUML_APP:-/Applications/NapkinUML.app}"
+[ $# -eq 0 ] && set -- .
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  case $a in
+    /*) ;;
+    *) a="$PWD/$a" ;;
+  esac
+  set -- "$@" "$a"
+  n=$((n - 1))
+done
+exec open -n -a "$APP" --args "$@"
