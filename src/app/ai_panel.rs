@@ -73,12 +73,14 @@ impl UmlApp {
                 }
             }
         }
-        let prompt = crate::ai::build_prompt(self.project.as_ref(), self.diag(), &self.ai.chat, &files, &request);
+        // only Claude Code is given the source folder to read
+        let workspace = self.workspace.clone().filter(|_| matches!(&agent, crate::ai::Agent::Known(f) if f.id == "claude"));
+        let prompt = crate::ai::build_prompt(self.project.as_ref(), self.diag(), &self.ai.chat, &files, &request, workspace.as_deref());
         let shown = if files.is_empty() { request } else { format!("{request}\n{}", files.iter().map(|(n, _)| format!("📎 {n}")).collect::<Vec<_>>().join("  ")) };
         self.ai.chat.push((true, shown));
         self.ai.input.clear();
         self.ai.attachments.clear();
-        self.ai.job = Some(crate::ai::start(agent, self.settings.ai_model.clone(), prompt));
+        self.ai.job = Some(crate::ai::start(agent, self.settings.ai_model.clone(), prompt, workspace));
     }
 
     pub(super) fn ai_poll(&mut self, ctx: &egui::Context) {
@@ -229,6 +231,15 @@ impl UmlApp {
                     self.settings.save();
                 }
             });
+        }
+        if let Some(ws) = &self.workspace {
+            ui.horizontal(|ui| {
+                ui.label(t("Source folder"));
+                ui.label(egui::RichText::new(ws.display().to_string()).monospace().small()).on_hover_text(t("Claude Code may read the files in this folder (it does not change them)."));
+            });
+            if choice != "claude" {
+                ui.weak(t("Only Claude Code reads the source folder."));
+            }
         }
         if self.ai.agents.is_empty() && choice != "custom" {
             ui.colored_label(Color32::from_rgb(200, 90, 40), t("No AI agent was found on this computer. Install Claude Code, Codex CLI, Gemini CLI or Ollama, or set a custom command."));

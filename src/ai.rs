@@ -13,7 +13,7 @@ use crate::palette::{palette, Tool};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -141,12 +141,20 @@ Diagram kinds, with the shape and connector kinds each allows (use exactly these
 }
 
 /// Everything the agent needs for one request.
-pub fn build_prompt(project: Option<&Project>, active: Option<&Diagram>, history: &[(bool, String)], attachments: &[(String, String)], request: &str) -> String {
+pub fn build_prompt(project: Option<&Project>, active: Option<&Diagram>, history: &[(bool, String)], attachments: &[(String, String)], request: &str, workspace: Option<&Path>) -> String {
     let mut p = String::new();
     p.push_str(
-        "You are the drawing assistant inside NapkinUML, a UML diagram editor. The person asks, in plain words and in any language, to draw a diagram, change the open one, or asks a question about it.\n\
-Do not use any tools, do not read or write files and do not run commands: just answer.\n\
-Answer with exactly ONE JSON object and nothing else (no explanation around it):\n\
+        "You are the drawing assistant inside NapkinUML, a UML diagram editor. The person asks, in plain words and in any language, to draw a diagram, change the open one, or asks a question about it.\n",
+    );
+    match workspace {
+        Some(dir) => p.push_str(&format!(
+            "The person's source folder is {}. When the request is about its code or documents, read them with the Read, Glob and Grep tools (use absolute paths inside that folder). Do not write files and do not run commands.\n",
+            dir.display()
+        )),
+        None => p.push_str("Do not use any tools, do not read or write files and do not run commands: just answer.\n"),
+    }
+    p.push_str(
+        "Answer with exactly ONE JSON object and nothing else (no explanation around it):\n\
 {\"reply\": \"<one or two short sentences to the person, in the person's language>\", \"diagram\": {\"kind\": \"<diagram kind>\", \"name\": \"<diagram name>\", \"new\": false, \"shapes\": [...], \"connectors\": [...]}}\n\
 Leave \"diagram\" out when nothing on the diagram should change (for example, a question).\n\
 \"diagram\" is the WHOLE diagram after the change: repeat every shape and connector that stays (with the same id), change what was asked, add new ones with new ids, and leave out the ones to delete. Set \"new\": true (and a kind and name) to make a separate new diagram instead of changing the open one; do that when the person asks for a new diagram or when no diagram is open, or when the kind of diagram asked for differs from the open one.\n\n",
@@ -262,18 +270,33 @@ fn no_window(cmd: &mut Command) {
 fn no_window(_cmd: &mut Command) {}
 
 /// Start answering `prompt` with `agent` in the background.
-pub fn start(agent: Agent, model: String, prompt: String) -> Job {
+pub fn start(agent: Agent, model: String, prompt: String, workspace: Option<PathBuf>) -> Job {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(run(agent, &model, &prompt, &stop));
+        let _ = tx.send(run(agent, &model, &prompt, workspace.as_deref(), &stop));
     });
     Job { rx, cancel, started: Instant::now() }
 }
 
 /// Run the agent to the end and return what it answered.
-pub fn run(agent: Agent, model: &str, prompt: &str, stop: &AtomicBool) -> Result<String, String> {
+/// Claude Code's arguments: with a source folder it may read (only read) the files there.
+fn claude_args(workspace: Option<&Path>) -> Vec<String> {
+    let mut a: Vec<String> = ["-p", "--output-format", "text"].map(String::from).to_vec();
+    if let Some(ws) = workspace {
+        // --tools leaves only these built-in tools; --allowedTools runs them without asking;
+        // --strict-mcp-config keeps the person's MCP servers (and their tools) out;
+        // --add-dir (with the empty folder as the working one) lets it read the folder without
+        // loading the folder's own .claude settings, whose hooks would run shell commands from
+        // a downloaded repository (-p asks no trust question)
+        a.extend(["--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep", "--strict-mcp-config", "--add-dir"].map(String::from));
+        a.push(ws.display().to_string());
+    }
+    a
+}
+
+pub fn run(agent: Agent, model: &str, prompt: &str, workspace: Option<&Path>, stop: &AtomicBool) -> Result<String, String> {
     let work = std::env::temp_dir().join("napkinuml-ai");
     let _ = std::fs::create_dir_all(&work);
     let last_message = work.join(format!("last-{}.txt", std::process::id()));
@@ -283,7 +306,7 @@ pub fn run(agent: Agent, model: &str, prompt: &str, stop: &AtomicBool) -> Result
             let mut c = Command::new(&f.path);
             match f.id {
                 "claude" => {
-                    c.args(["-p", "--output-format", "text"]);
+                    c.args(claude_args(workspace));
                 }
                 "codex" => {
                     c.args(["exec", "--skip-git-repo-check", "--output-last-message"]).arg(&last_message).arg("-");
@@ -547,7 +570,7 @@ pub fn apply(project: &mut Project, active: Option<u64>, d: &Value) -> Result<Ap
 
 /// Answer one request without a window (`--ai`): load the project (or start a new one),
 /// run the agent set in the AI Assistant, apply its answer to the first diagram and save.
-pub fn headless(settings: &crate::settings::Settings, request: &str, input: Option<&std::path::Path>, out: &std::path::Path) -> Result<String, String> {
+pub fn headless(settings: &crate::settings::Settings, request: &str, input: Option<&Path>, workspace: Option<&Path>, out: &Path) -> Result<String, String> {
     let mut project = match input {
         Some(p) => {
             let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
@@ -564,8 +587,10 @@ pub fn headless(settings: &crate::settings::Settings, request: &str, input: Opti
         Agent::Known(found.iter().find(|f| f.id == settings.ai_agent).or_else(|| found.first()).cloned().ok_or("No AI agent was found on this computer.")?)
     };
     let active = project.diagrams.first().map(|d| d.id);
-    let prompt = build_prompt(Some(&project), active.and_then(|id| project.diagram(id)), &[], &[], request);
-    let text = run(agent, &settings.ai_model, &prompt, &AtomicBool::new(false))?;
+    let claude = matches!(&agent, Agent::Known(f) if f.id == "claude");
+    let workspace = workspace.filter(|_| claude);
+    let prompt = build_prompt(Some(&project), active.and_then(|id| project.diagram(id)), &[], &[], request, workspace);
+    let text = run(agent, &settings.ai_model, &prompt, workspace, &AtomicBool::new(false))?;
     let reply = parse_reply(&text);
     let mut msg = reply.message.clone();
     if let Some(d) = reply.diagram {
@@ -576,4 +601,41 @@ pub fn headless(settings: &crate::settings::Settings, request: &str, input: Opti
     }
     std::fs::write(out, serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn prompt_without_workspace_forbids_tools() {
+        let p = build_prompt(None, None, &[], &[], "draw", None);
+        assert!(p.contains("Do not use any tools"));
+    }
+
+    #[test]
+    fn prompt_with_workspace_allows_read_only_tools() {
+        let p = build_prompt(None, None, &[], &[], "draw", Some(Path::new("/src/app")));
+        assert!(!p.contains("Do not use any tools"));
+        assert!(p.contains("/src/app"));
+        assert!(p.contains("Read, Glob and Grep"));
+    }
+
+    #[test]
+    fn claude_args_without_workspace_are_unchanged() {
+        assert_eq!(claude_args(None), vec!["-p", "--output-format", "text"]);
+    }
+
+    #[test]
+    fn claude_args_with_workspace_allow_only_read_tools() {
+        let a = claude_args(Some(Path::new("/src/app")));
+        let after = |flag: &str| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
+        assert_eq!(after("--tools").as_deref(), Some("Read,Glob,Grep"));
+        assert_eq!(after("--allowedTools").as_deref(), Some("Read,Glob,Grep"));
+        assert!(a.iter().any(|x| x == "--strict-mcp-config"));
+        // the folder is added, not made the working folder: its own .claude/settings.json
+        // (hooks run shell commands) is then not loaded
+        assert_eq!(after("--add-dir").as_deref(), Some("/src/app"));
+    }
 }

@@ -114,6 +114,8 @@ pub struct UmlApp {
     settings: Settings,
     project: Option<Project>,
     path: Option<PathBuf>,
+    /// The source folder given on the command line (`napkinuml .`); the AI Assistant may read it.
+    workspace: Option<PathBuf>,
     dirty: bool,
     tabs: Vec<u64>,
     active: Option<u64>,
@@ -220,7 +222,7 @@ fn pane_button(ui: &mut egui::Ui, on: bool, right: bool) -> egui::Response {
 }
 
 impl UmlApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, empty: bool, open: Option<PathBuf>, start_diagram: Option<usize>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, empty: bool, open: Option<PathBuf>, workspace: Option<PathBuf>, start_diagram: Option<usize>) -> Self {
         let mut settings = Settings::load();
         if screenshot.is_some() {
             // checks always see the same, default-looking window
@@ -231,6 +233,7 @@ impl UmlApp {
             settings,
             project: None,
             path: None,
+            workspace,
             dirty: false,
             tabs: vec![],
             active: None,
@@ -485,9 +488,10 @@ impl eframe::App for UmlApp {
         }
 
         let title = format!(
-            "{}{} - NapkinUML",
+            "{}{}{} - NapkinUML",
             self.project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "No project".into()),
-            if self.dirty { " *" } else { "" }
+            if self.dirty { " *" } else { "" },
+            self.workspace.as_ref().and_then(|w| w.file_name()).map(|n| format!(" — {}", n.to_string_lossy())).unwrap_or_default()
         );
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

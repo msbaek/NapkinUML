@@ -7,7 +7,9 @@
 //!   --new                    start with an empty project (used by Window > New Window)
 //!   --diagram <n>            open the n-th example diagram first (0-13)
 //!   <file.umlp>              open a saved project
-//!   --ai <request> --ai-out <out.umlp> [<file.umlp>]
+//!   <folder>                 the source folder the AI Assistant (Claude Code) may read,
+//!                            like `code .`: `napkinuml .`
+//!   --ai <request> --ai-out <out.umlp> [<file.umlp>] [<folder>]
 //!                            ask the AI agent (as set in the AI Assistant) to draw or change
 //!                            the first diagram, save the result and exit without a window;
 //!                            the agent's reply goes to <out.umlp>.txt
@@ -39,6 +41,7 @@ fn main() -> eframe::Result<()> {
     let mut screenshot: Option<PathBuf> = None;
     let mut empty = false;
     let mut open: Option<PathBuf> = None;
+    let mut workspace: Option<PathBuf> = None;
     let mut start_diagram: Option<usize> = None;
     let mut ai_request: Option<String> = None;
     let mut ai_out: Option<PathBuf> = None;
@@ -52,7 +55,10 @@ fn main() -> eframe::Result<()> {
             "--ai-out" => ai_out = args.next().map(PathBuf::from),
             "--mcp-stdio" => mcp_stdio = true,
             "--diagram" => start_diagram = args.next().and_then(|n| n.parse().ok()),
-            other if !other.starts_with("--") => open = Some(PathBuf::from(other)),
+            other if !other.starts_with("--") => match launch_arg(other) {
+                LaunchArg::Workspace(p) => workspace = Some(p),
+                LaunchArg::Project(p) => open = Some(p),
+            },
             _ => {}
         }
     }
@@ -64,7 +70,7 @@ fn main() -> eframe::Result<()> {
 
     if let (Some(req), Some(out)) = (ai_request, ai_out) {
         let s = settings::Settings::load();
-        let msg = match ai::headless(&s, &req, open.as_deref(), &out) {
+        let msg = match ai::headless(&s, &req, open.as_deref(), workspace.as_deref(), &out) {
             Ok(m) => m,
             Err(e) => format!("ERROR: {e}"),
         };
@@ -103,7 +109,23 @@ fn main() -> eframe::Result<()> {
         }));
     }
 
-    eframe::run_native("NapkinUML", options, Box::new(move |cc| Ok(Box::new(app::UmlApp::new(cc, screenshot, empty, open, start_diagram)))))
+    eframe::run_native("NapkinUML", options, Box::new(move |cc| Ok(Box::new(app::UmlApp::new(cc, screenshot, empty, open, workspace, start_diagram)))))
+}
+
+/// What a plain command-line argument names.
+enum LaunchArg {
+    /// A folder: the source folder the AI Assistant may read (absolute).
+    Workspace(PathBuf),
+    /// Anything else: a project file to open.
+    Project(PathBuf),
+}
+
+fn launch_arg(arg: &str) -> LaunchArg {
+    let p = PathBuf::from(arg);
+    match p.canonicalize() {
+        Ok(abs) if abs.is_dir() => LaunchArg::Workspace(abs),
+        _ => LaunchArg::Project(p),
+    }
 }
 
 /// The window and taskbar icon, from the pictures in icons/ (the Mac picture on macOS).
@@ -119,5 +141,32 @@ fn app_icon() -> egui::IconData {
             egui::IconData { rgba: img.into_raw(), width, height }
         }
         Err(_) => egui::IconData::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_argument_is_the_workspace() {
+        let dir = std::env::temp_dir();
+        match launch_arg(dir.to_str().unwrap()) {
+            LaunchArg::Workspace(p) => assert_eq!(p, dir.canonicalize().unwrap()),
+            LaunchArg::Project(_) => panic!("a folder must be the workspace"),
+        }
+    }
+
+    #[test]
+    fn dot_is_the_current_folder() {
+        match launch_arg(".") {
+            LaunchArg::Workspace(p) => assert_eq!(p, std::env::current_dir().unwrap().canonicalize().unwrap()),
+            LaunchArg::Project(_) => panic!("\".\" must be the workspace"),
+        }
+    }
+
+    #[test]
+    fn anything_else_is_a_project_file() {
+        assert!(matches!(launch_arg("missing.umlp"), LaunchArg::Project(p) if p == PathBuf::from("missing.umlp")));
     }
 }
